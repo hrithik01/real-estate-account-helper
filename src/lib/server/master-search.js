@@ -60,13 +60,26 @@ function asResult(row, source, date) {
 /** @param {number | undefined} companyId @param {URLSearchParams} params */
 export function searchLedger(companyId, params) {
 	const source = params.get('source');
+	const combined = params.get('combined') === '1';
 	const filters = {
+		combined,
+		showTotal: params.get('total') === '1',
+		masters: combined ? params.getAll('master').filter(Boolean) : [],
+		types: combined ? params.getAll('type').filter(Boolean) : [],
+		entities: combined ? params.getAll('entity').filter(Boolean) : [],
+		operator: combined && params.get('operator') === 'or' ? 'or' : 'and',
 		q: (params.get('q') || '').trim().slice(0, SEARCH_QUERY_LIMIT),
 		source: SEARCH_SOURCES.find((item) => item.value === source)?.value ?? 'all',
 		from: params.get('from') || '',
 		to: params.get('to') || '',
 		order: params.get('order') === 'oldest' ? 'oldest' : 'latest'
 	};
+	const masters = new Set(filters.masters);
+	const types = new Set(filters.types);
+	const entities = new Set(filters.entities);
+	const hasEntityFilter = types.size > 0 || entities.size > 0;
+	const transactionOnly = masters.size > 0 || hasEntityFilter;
+	if (transactionOnly && filters.source === 'sheets') filters.source = 'all';
 	const from = filters.from ? dateBoundary(filters.from) : -Infinity;
 	const to = filters.to ? dateBoundary(filters.to) : Infinity;
 	let dateError = '';
@@ -77,9 +90,18 @@ export function searchLedger(companyId, params) {
 	if (companyId && !dateError) {
 		const matches = createSearchMatcher(filters.q);
 		for (const { value: kind } of SEARCH_SOURCES) {
+			if (transactionOnly && kind === 'sheets') continue;
 			if (filters.source !== 'all' && filters.source !== kind) continue;
 			const entries = kind === 'sheets' ? scanCompanySheetEntries(companyId) : scanTransactions(kind, companyId);
 			for (const row of entries) {
+				if (transactionOnly) {
+					const masterMatch = masters.has(row.master_owner);
+					const entityMatch = (!types.size || types.has(row.entity_type)) &&
+						(!entities.size || entities.has(String(row.entity_id)));
+					if (masters.size && hasEntityFilter) {
+						if (!(filters.operator === 'and' ? masterMatch && entityMatch : masterMatch || entityMatch)) continue;
+					} else if (masters.size ? !masterMatch : !entityMatch) continue;
+				}
 				const date = parseLedgerDate(row.date, NaN);
 				if (filters.from || filters.to) {
 					if (!Number.isFinite(date) || date < from || date >= to + DAY_MS) continue;
@@ -101,6 +123,7 @@ export function searchLedger(companyId, params) {
 	return {
 		filters,
 		dateError,
+		total: results.reduce((sum, row) => sum + row.amount, 0),
 		rows: results.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
 		pagination: { page, totalCount, totalPages, pageSize: PAGE_SIZE }
 	};

@@ -281,7 +281,7 @@
 	<div>
 		<p class="eyebrow">{data.company.name}</p>
 		<h1>Independent Sheets</h1>
-		<p>Standalone credit and debit books for any entity. These sheets don't affect income, expenses or balances.</p>
+		<p>Track credits and debits by entity, separately from company balances.</p>
 	</div>
 	<div class="page-actions">
 		<button class="btn btn-primary" type="button" on:click={openNewSheet}><Icon name="plus" size={15} /> New sheet</button>
@@ -303,6 +303,7 @@
 	<section class="sheet-grid" aria-label="Sheets">
 		{#each sheets as sheet (sheet.id)}
 			<button type="button" class="sheet-card" class:active={sheet.id === selectedId} aria-pressed={sheet.id === selectedId} on:click={() => select(sheet.id)}>
+				<span class="sheet-icon"><Icon name={sheet.id === selectedId ? 'check' : 'clipboard'} size={16} /></span>
 				<span class="sheet-name">{sheetName(sheet)}</span>
 				<span class="sheet-sub">{sheet.title && sheet.entity_name ? sheet.entity_name : plural(sheet.entry_count, 'entry', 'entries')}</span>
 				<span class="sheet-net amount" class:pos={sheet.net > 0} class:neg={sheet.net < 0}>{formatINR(sheet.net)}</span>
@@ -311,7 +312,16 @@
 	</section>
 
 	{#if selected}
-		<section class="kpi-grid">
+		<section class="card sheet-overview" aria-label="Selected sheet summary">
+			<div class="card-header">
+				<div class="sheet-heading"><Icon name="clipboard" size={20} /><h2>{sheetName(selected)}</h2></div>
+				<div class="page-actions">
+					<button class="btn btn-sm" type="button" on:click={() => openEditSheet(selected)}><Icon name="edit" size={14} /> Edit sheet</button>
+					<button class="btn btn-sm btn-danger-ghost" type="button" on:click={() => removeSheet(selected)}><Icon name="trash" size={14} /> Delete sheet</button>
+				</div>
+			</div>
+			{#if selected.comments}<p class="sheet-comments">{selected.comments}</p>{/if}
+			<div class="sheet-totals">
 			<article class="kpi">
 				<span class="kpi-label">{activeFilterCount ? 'Filtered credit' : 'Total credit'}</span>
 				<span class="kpi-value pos">{loadingEntries ? '…' : formatINR(totals.credit.amount)}</span>
@@ -327,19 +337,11 @@
 				<span class="kpi-value" class:pos={net > 0} class:neg={net < 0}>{loadingEntries ? '…' : formatINR(net)}</span>
 				<span class="kpi-foot">Credit − debit</span>
 			</article>
+			</div>
 		</section>
 
-		<section class="card">
-			<div class="card-header">
-				<div>
-					<h2>New entry · {sheetName(selected)}</h2>
-					<p>{selected.comments || 'Record a credit or debit with a remark.'}</p>
-				</div>
-				<div class="page-actions">
-					<button class="btn btn-sm" type="button" on:click={() => openEditSheet(selected)}><Icon name="edit" size={14} /> Edit sheet</button>
-					<button class="btn btn-sm btn-danger-ghost" type="button" on:click={() => removeSheet(selected)}><Icon name="trash" size={14} /> Delete sheet</button>
-				</div>
-			</div>
+		<section class="card entry-card">
+			<div class="card-header"><h2>New entry</h2></div>
 			<form class="card-body" on:submit|preventDefault={addEntry}>
 				<div class="form-grid">
 					<label class="field"><span class="label">Date <span class="req">*</span></span><input class="input" type="date" bind:value={entryForm.date} required /></label>
@@ -566,13 +568,19 @@
 	}
 	.sheet-grid {
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+		grid-auto-flow: column;
+		grid-auto-columns: clamp(190px, 26%, 280px);
+		overflow-x: auto;
+		padding: 3px 3px 8px;
+		scroll-snap-type: x proximity;
 		gap: 12px;
 		margin-bottom: 18px;
 	}
 	.sheet-card {
 		display: grid;
-		gap: 2px;
+		grid-template-columns: 32px minmax(0, 1fr);
+		column-gap: 10px;
+		scroll-snap-align: start;
 		text-align: left;
 		padding: 12px 14px;
 		background: var(--surface);
@@ -593,6 +601,7 @@
 		border-color: var(--accent);
 		background: var(--accent-soft);
 	}
+	.sheet-name, .sheet-sub, .sheet-net { grid-column: 2; }
 	.sheet-name {
 		font-weight: 600;
 		overflow: hidden;
@@ -606,5 +615,32 @@
 	.sheet-net {
 		margin-top: 6px;
 		font-size: 16px;
+	}
+	.sheet-icon {
+		grid-row: 1 / 3;
+		display: grid;
+		place-items: center;
+		align-self: start;
+		height: 32px;
+		border-radius: 8px;
+		background: var(--surface-3);
+		color: var(--muted);
+	}
+	.active .sheet-icon { background: var(--accent); color: var(--accent-text); }
+	.sheet-heading { display: flex; align-items: center; gap: 10px; color: var(--accent); min-width: 0; }
+	.sheet-heading h2 { overflow-wrap: anywhere; font-size: 19px; }
+	.sheet-comments { padding: 12px 20px 0; color: var(--muted); overflow-wrap: anywhere; }
+	.sheet-totals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 16px 0; }
+	.sheet-totals .kpi { border: 0; border-radius: 0; box-shadow: none; gap: 2px; padding: 2px 20px; }
+	.sheet-totals .kpi + .kpi { border-inline-start: 1px solid var(--border); }
+	.sheet-overview { border-top: 3px solid var(--accent); }
+	.entry-card .form-grid { grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); }
+	.entry-card .form-actions { margin-top: 12px; padding: 0; border: 0; }
+	@media (max-width: 640px) {
+		.sheet-grid { grid-auto-columns: min(75%, 240px); gap: 8px; }
+		.sheet-totals { grid-template-columns: 1fr; padding: 0 14px; }
+		.sheet-totals .kpi { grid-template-columns: 1fr auto; align-items: baseline; padding: 10px 0; }
+		.sheet-totals .kpi + .kpi { border-inline-start: 0; border-top: 1px solid var(--border); }
+		.sheet-totals .kpi-value { grid-column: 2; grid-row: 1 / 3; font-size: 20px; }
 	}
 </style>

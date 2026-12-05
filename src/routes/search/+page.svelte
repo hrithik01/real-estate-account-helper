@@ -1,4 +1,6 @@
 <script>
+	import { page } from '$app/stores';
+	import MultiSelect from '$lib/components/MultiSelect.svelte';
 	import { goto } from '$app/navigation';
 	import Icon from '$lib/components/Icon.svelte';
 	import Pagination from '$lib/components/Pagination.svelte';
@@ -11,16 +13,33 @@
 	const sourcesByValue = Object.fromEntries(SEARCH_SOURCES.map((source) => [source.value, source]));
 
 	$: ({ filters, dateError, rows, pagination } = data.search);
-	$: hasFilters = Boolean(filters.q || filters.source !== 'all' || filters.from || filters.to);
+	$: showTotal = filters.showTotal;
+	$: combined = filters.combined;
+	$: masters = filters.masters;
+	$: types = filters.types;
+	$: entities = filters.entities;
+	$: sourceValue = filters.source;
+	$: typeOptions = [...new Set(data.entities.map((entity) => entity.entity_type))].sort()
+		.map((value) => ({ value, label: labelize(value) }));
+	$: entityOptions = data.entities.filter((entity) => !types.length || types.includes(entity.entity_type));
+	$: restricted = combined && Boolean(masters.length || types.length || entities.length);
+	$: if (restricted && sourceValue === 'sheets') sourceValue = 'all';
+
+	/** @param {CustomEvent<string[]>} event */
+	function changeTypes(event) {
+		types = event.detail;
+		entities = entities.filter((id) => data.entities.some((entity) =>
+			entity.value === id && (!types.length || types.includes(entity.entity_type))));
+	}
+
+	$: hasFilters = Boolean(filters.combined || filters.q || filters.source !== 'all' || filters.from || filters.to);
 
 	/** @param {CustomEvent<number>} event */
 	function goToPage(event) {
-		const params = new URLSearchParams();
-		if (filters.q) params.set('q', filters.q);
-		if (filters.source !== 'all') params.set('source', filters.source);
-		if (filters.from) params.set('from', filters.from);
-		if (filters.to) params.set('to', filters.to);
-		if (filters.order !== 'latest') params.set('order', filters.order);
+		const params = new URLSearchParams($page.url.search);
+		params.delete('page');
+		if (showTotal) params.set('total', '1');
+		else params.delete('total');
 		if (event.detail > 1) params.set('page', String(event.detail));
 		const query = params.size ? `?${params}` : '';
 		return goto(`/search${query}#search-results`);
@@ -35,7 +54,7 @@
 	</div>
 </header>
 
-<form class="card search-panel no-print" role="search" aria-label="Master Search" action="/search" method="GET">
+<form id="master-search" class="card search-panel no-print" role="search" aria-label="Master Search" action="/search" method="GET">
 	<div class="search-main">
 		<label class="field-label" for="ledger-query">Search entries</label>
 		<div class="search-row">
@@ -52,9 +71,9 @@
 	<div class="search-filters">
 		<label class="field">
 			<span class="label">Source</span>
-			<select class="select" name="source" value={filters.source}>
-				<option value="all">All sources</option>
-				{#each SEARCH_SOURCES as source (source.value)}
+			<select class="select" name="source" bind:value={sourceValue}>
+				<option value="all">{restricted ? 'Income and expense' : 'All sources'}</option>
+				{#each SEARCH_SOURCES.filter((item) => !restricted || item.value !== 'sheets') as source (source.value)}
 					<option value={source.value}>{source.label}</option>
 				{/each}
 			</select>
@@ -77,6 +96,39 @@
 				aria-describedby={dateError ? 'search-date-error' : undefined} />
 		</label>
 	</div>
+	<div class="combined-control">
+		<label class="switch-label">
+			<input class="ledger-switch" type="checkbox" role="switch" name="combined" value="1" bind:checked={combined} />
+			Combined ledger
+		</label>
+	</div>
+
+	{#if combined}
+		<div class="search-filters combined-fields">
+			<div class="field">
+				<label class="label" for="search-masters">Master balances</label>
+				<MultiSelect id="search-masters" options={data.masters} bind:value={masters} placeholder="All master balances" />
+				{#each masters as value}<input type="hidden" name="master" {value} />{/each}
+			</div>
+			<div class="field">
+				<label class="label" for="search-types">Entity types</label>
+				<MultiSelect id="search-types" options={typeOptions} value={types} on:change={changeTypes} placeholder="All entity types" />
+				{#each types as value}<input type="hidden" name="type" {value} />{/each}
+			</div>
+			<div class="field">
+				<label class="label" for="search-entities">Entities</label>
+				<MultiSelect id="search-entities" options={entityOptions} bind:value={entities} placeholder="All entities" />
+				{#each entities as value}<input type="hidden" name="entity" {value} />{/each}
+			</div>
+			<label class="field">
+				<span class="label">Match balances and entities</span>
+				<select class="select" name="operator" value={filters.operator}>
+					<option value="and">AND · Match both</option>
+					<option value="or">OR · Match either</option>
+				</select>
+			</label>
+		</div>
+	{/if}
 	{#if dateError}
 		<p class="date-error" id="search-date-error" role="alert"><Icon name="alert" size={16} /> {dateError}</p>
 	{/if}
@@ -88,11 +140,15 @@
 			<h2 id="results-heading">{hasFilters ? 'Search results' : 'Ledger entries'}</h2>
 			{#if !dateError}
 				<p role="status">{plural(pagination.totalCount, 'entry', 'entries')}{filters.q ? ` for “${filters.q}”` : ''}</p>
+				{#if showTotal}<p class="result-total">Net total <strong class:pos={data.search.total > 0} class:neg={data.search.total < 0}>{formatINR(data.search.total)}</strong></p>{/if}
 			{/if}
 		</div>
-		{#if hasFilters || filters.order !== 'latest'}
+		<div class="result-actions no-print">
+			<label class="total-control"><input form="master-search" type="checkbox" name="total" value="1" bind:checked={showTotal} /> Show total</label>
+		{#if showTotal || hasFilters || filters.order !== 'latest'}
 			<a class="btn btn-sm btn-ghost no-print" href="/search"><Icon name="x" size={14} /> Reset search</a>
 		{/if}
+		</div>
 	</div>
 	{#if rows.length}
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex (Allow keyboard scrolling when the table is wider than the viewport) -->
@@ -155,8 +211,66 @@
 
 <style>
 	.search-panel {
-		padding: 14px 20px;
+		padding: 20px;
 		background: linear-gradient(145deg, color-mix(in srgb, var(--accent) 5%, var(--surface)), var(--surface) 52%);
+	}
+	.combined-control {
+		margin-top: 16px;
+		padding-top: 12px;
+		border-top: 1px solid var(--border);
+	}
+	.switch-label, .total-control, .result-actions {
+		display: inline-flex;
+		align-items: center;
+		gap: 9px;
+	}
+	.switch-label, .total-control {
+		min-height: 32px;
+		font-weight: 550;
+		cursor: pointer;
+	}
+	.ledger-switch {
+		appearance: none;
+		display: inline-grid;
+		align-items: center;
+		width: 40px;
+		height: 24px;
+		margin: 0;
+		padding: 2px;
+		border: 1px solid var(--muted);
+		border-radius: 20px;
+		background: var(--muted);
+		cursor: pointer;
+	}
+	.ledger-switch::before {
+		content: '';
+		width: 18px;
+		height: 18px;
+		border-radius: 50%;
+		background: white;
+		box-shadow: 0 1px 3px #0004;
+	}
+	.ledger-switch:checked {
+		background: var(--accent);
+		border-color: var(--accent);
+	}
+	.ledger-switch:checked::before { transform: translateX(16px); }
+	.ledger-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+	@media (prefers-reduced-motion: no-preference) {
+		.ledger-switch::before { transition: transform 140ms ease; }
+	}
+	@media (forced-colors: active) {
+		.ledger-switch::before { background: ButtonText; }
+	}
+	.result-actions { flex-wrap: wrap; }
+	.total-control { font-size: 13px; color: var(--text-2); }
+	.result-total strong { margin-left: 4px; font-size: 18px; font-variant-numeric: tabular-nums; }
+	.search-filters.combined-fields {
+		padding: 14px;
+		background: var(--surface-2);
+		border: 1px solid var(--border);
+		border-inline-start: 3px solid var(--accent);
+		border-radius: var(--radius);
 	}
 	.search-main {
 		display: grid;
@@ -241,7 +355,7 @@
 		padding-block: 8px;
 	}
 	.results-table td {
-		padding-block: 6px;
+		padding-block: 10px;
 	}
 	.results-table :is(th, td):first-child {
 		padding-left: 16px;
@@ -344,5 +458,8 @@
 		.query-control .input {
 			font-size: 16px;
 		}
+	}
+	@media (max-width: 480px) {
+		.combined-fields { grid-template-columns: minmax(0, 1fr); }
 	}
 </style>
