@@ -3,7 +3,10 @@
 declare global {
 	namespace App {
 		// interface Error {}
-		// interface Locals {}
+		interface Locals {
+			company: { id: number; name: string; code: string; color: string; legal_name: string | null } | null;
+			companies: NonNullable<Locals['company']>[];
+		}
 		// interface PageData {}
 		// interface PageState {}
 		// interface Platform {}

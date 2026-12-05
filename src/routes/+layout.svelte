@@ -20,6 +20,7 @@
 			section: 'Books',
 			items: [
 				{ href: '/', label: 'Overview', icon: 'home' },
+				{ href: '/search', label: 'Master Search', icon: 'search' },
 				{ href: '/income', label: 'Income', icon: 'income' },
 				{ href: '/expenses', label: 'Expenses', icon: 'expense' },
 				{ href: '/finance', label: 'Finance', icon: 'finance' },

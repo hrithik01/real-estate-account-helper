@@ -2,6 +2,7 @@
 import db from '$lib/server/db.js';
 import { error } from '@sveltejs/kit';
 import { ownsRow, parseId, text } from '$lib/server/company.js';
+import { getMasterOptions } from '$lib/server/master-options.js';
 
 export const ENTRY_TYPES = ['credit', 'debit'];
 
@@ -30,6 +31,15 @@ export const requireSheet = (id, companyId) => getSheet(id, companyId) ?? error(
 export const listSheetEntries = (sheetId) =>
 	db.prepare('SELECT * FROM independent_sheet_entries WHERE sheet_id = ? ORDER BY date ASC, id ASC').all(sheetId);
 
+export const scanCompanySheetEntries = (companyId) =>
+	db.prepare(`
+		SELECT x.*, s.title, s.comments AS sheet_comments, e.name AS entity_name, e.entity_code
+		FROM independent_sheets s
+		JOIN independent_sheet_entries x ON x.sheet_id = s.id
+		LEFT JOIN entities e ON e.id = s.entity_id AND e.company_id = s.company_id
+		WHERE s.company_id = ?
+	`).iterate(companyId);
+
 /** Entry row that also proves its sheet belongs to the company. */
 export const getEntryForCompany = (entryId, companyId) =>
 	db
@@ -47,8 +57,8 @@ export const readSheet = (body, companyId) => {
 	return [entity_id, text(body.title) || null, text(body.comments) || null];
 };
 
-/** Validates a sheet entry payload and returns [date, entry_type, amount, remarks]. */
-export const readSheetEntry = (body) => {
+/** Validates a sheet entry payload and returns [date, entry_type, amount, remarks, expense_source]. */
+export const readSheetEntry = (body, companyId, existing = null) => {
 	const date = text(body.date);
 	const entry_type = text(body.entry_type);
 	const amount = Number(body.amount);
@@ -57,5 +67,12 @@ export const readSheetEntry = (body) => {
 	if (!ENTRY_TYPES.includes(entry_type)) error(400, 'Choose credit or debit.');
 	if (!Number.isFinite(amount) || amount <= 0) error(400, 'Amount must be greater than 0.');
 
-	return [date, entry_type, amount, text(body.remarks) || null];
+	const expenseSource = entry_type === 'debit'
+		? text(Object.hasOwn(body, 'expense_source') ? body.expense_source : existing?.expense_source) || null
+		: null;
+	if (expenseSource && expenseSource !== existing?.expense_source && !getMasterOptions(companyId).expense_sources.includes(expenseSource)) {
+		error(400, 'Select a valid expense category.');
+	}
+
+	return [date, entry_type, amount, text(body.remarks) || null, expenseSource];
 };

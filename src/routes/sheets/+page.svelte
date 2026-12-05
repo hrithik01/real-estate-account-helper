@@ -16,9 +16,9 @@
 	export let data;
 
 	const blankSheet = () => ({ entity_id: '', title: '', comments: '' });
-	const blankEntry = () => ({ date: todayIso(), entry_type: 'credit', amount: '', remarks: '' });
+	const blankEntry = () => ({ date: todayIso(), entry_type: 'credit', amount: '', remarks: '', expense_source: '' });
 	const sheetName = (sheet) => sheet.title || sheet.entity_name || 'Deleted entity';
-	const EMPTY_FILTERS = { q: '', entryType: 'both', start: '', end: '' };
+	const EMPTY_FILTERS = { q: '', entryType: 'both', expenseSource: '', start: '', end: '' };
 	const compareLatest = (left, right) => right.date.localeCompare(left.date) || right.id - left.id;
 	const compareEntered = (left, right) => right.created_at.localeCompare(left.created_at) || right.id - left.id;
 	const compareAmount = (left, right) => right.amount - left.amount || compareLatest(left, right);
@@ -27,6 +27,7 @@
 	const selection = createEntrySelection(signedAmount);
 
 	let entities = [];
+	let expenseSources = [];
 	let sheets = [];
 	let entries = [];
 	let selectedId = null;
@@ -38,6 +39,7 @@
 	let filters = { ...EMPTY_FILTERS };
 	let applied = { ...EMPTY_FILTERS };
 	let sort = 'date';
+	let showRunningNet = false;
 
 	let sheetEditor = null; // { id?, form }
 	let entryForm = blankEntry();
@@ -47,14 +49,19 @@
 	$: selected = sheets.find((sheet) => sheet.id === selectedId) || null;
 	$: pendingFilters = Object.keys(EMPTY_FILTERS).some((key) => filters[key] !== applied[key]);
 	$: activeFilterCount = Object.keys(EMPTY_FILTERS).filter((key) => applied[key] !== EMPTY_FILTERS[key]).length;
+	$: categoryFilters = [...new Set([...expenseSources, ...entries.map((row) => row.expense_source), filters.expenseSource].filter(Boolean))];
+	$: editCategories = editingEntry?.expense_source && !expenseSources.includes(editingEntry.expense_source)
+		? [editingEntry.expense_source, ...expenseSources]
+		: expenseSources;
 	$: search = applied.q.toLowerCase();
 	$: matchingRows = entries.filter((row) => {
 		if (applied.entryType !== 'both' && row.entry_type !== applied.entryType) return false;
+		if (applied.expenseSource && row.expense_source !== applied.expenseSource) return false;
 		if (applied.start && row.date < applied.start) return false;
 		if (applied.end && row.date > applied.end) return false;
 		if (!search) return true;
 		const amount = signedAmount(row);
-		const fields = [row.remarks, row.entry_type, row.date, formatDate(row.date), amount, formatINR(amount)];
+		const fields = [row.remarks, row.entry_type, row.expense_source && labelize(row.expense_source), row.date, formatDate(row.date), amount, formatINR(amount)];
 		return fields.join(' ').toLowerCase().includes(search);
 	});
 	$: totals = matchingRows.reduce((summary, row) => {
@@ -63,6 +70,15 @@
 		return summary;
 	}, { credit: { amount: 0, count: 0 }, debit: { amount: 0, count: 0 } });
 	$: net = totals.credit.amount - totals.debit.amount;
+	$: runningNets = (() => {
+		const balances = new Map();
+		let balance = 0;
+		for (const row of [...entries].sort((left, right) => left.date.localeCompare(right.date) || left.id - right.id)) {
+			balance += signedAmount(row);
+			balances.set(row.id, balance);
+		}
+		return balances;
+	})();
 	$: visibleRows = sort === 'oldest' ? matchingRows : [...matchingRows].sort(sortComparators[sort]);
 	$: selection.setRows(visibleRows);
 	$: allRowsChecked = $selection.ids.size > 0 && $selection.ids.size === visibleRows.length;
@@ -175,7 +191,7 @@
 
 	const startEdit = (row) => {
 		editingEntry = row;
-		draft = { date: row.date, entry_type: row.entry_type, amount: row.amount, remarks: row.remarks || '' };
+		draft = { date: row.date, entry_type: row.entry_type, amount: row.amount, remarks: row.remarks || '', expense_source: row.expense_source || '' };
 	};
 
 	const saveEdit = async () => {
@@ -211,6 +227,7 @@
 				value: (row) => isPdf ? formatINR(row.amount) : row.amount,
 				color: (row) => pdfMoneyColor(row.entry_type === 'credit')
 			},
+			{ label: 'Expense category', width: 105, value: (row) => row.expense_source ? labelize(row.expense_source) : '' },
 			{ label: 'Remarks', value: (row) => row.remarks }
 		];
 		const totalRows = [
@@ -227,6 +244,7 @@
 					details: [
 						`${plural(visibleRows.length, 'entry', 'entries')} · Net ${formatINR(net)}`,
 						applied.entryType !== 'both' && `Type: ${labelize(applied.entryType)}`,
+						applied.expenseSource && `Expense category: ${labelize(applied.expenseSource)}`,
 						applied.start && `Date from ${formatDate(applied.start)}`,
 						applied.end && `Date to ${formatDate(applied.end)}`,
 						applied.q && `Search: ${applied.q}`
@@ -245,7 +263,9 @@
 
 	onMount(async () => {
 		try {
-			[entities, sheets] = await Promise.all([api('/api/entities'), api('/api/sheets')]);
+			let masterOptions;
+			[entities, sheets, masterOptions] = await Promise.all([api('/api/entities'), api('/api/sheets'), api('/api/master-options')]);
+			expenseSources = masterOptions.expense_sources;
 			const remembered = Number(storage.get(companyKey('sheet')));
 			const initial = sheets.find((sheet) => sheet.id === remembered) || sheets[0];
 			if (initial) await select(initial.id);
@@ -328,6 +348,15 @@
 						<select class="select" bind:value={entryForm.entry_type}><option value="credit">Credit</option><option value="debit">Debit</option></select>
 					</label>
 					<AmountField id="new-sheet-amount" bind:value={entryForm.amount} />
+					{#if entryForm.entry_type === 'debit'}
+						<label class="field">
+							<span class="label">Expense category</span>
+							<select class="select" bind:value={entryForm.expense_source}>
+								<option value="">Uncategorized</option>
+								{#each expenseSources as source (source)}<option value={source}>{labelize(source)}</option>{/each}
+							</select>
+						</label>
+					{/if}
 					<label class="field"><span class="label">Remarks</span><input class="input" bind:value={entryForm.remarks} /></label>
 				</div>
 				<div class="form-actions">
@@ -348,8 +377,10 @@
 						{/if}
 						{#if activeFilterCount}<span class="badge badge-accent">{plural(activeFilterCount, 'filter')}</span>{/if}
 					</p>
+					{#if showRunningNet}<p>Net includes all sheet entries through each entry, ordered by date and entry order, even when filters are applied.</p>{/if}
 				</div>
 				<div class="page-actions">
+					<button class="btn btn-sm" type="button" aria-pressed={showRunningNet} on:click={() => (showRunningNet = !showRunningNet)}>{showRunningNet ? 'Hide net' : 'Show net'}</button>
 					<label class="sort-control">
 						<span class="field-label">Sort by</span>
 						<select class="select" bind:value={sort}>
@@ -369,8 +400,15 @@
 						<span class="label">Search</span>
 						<span class="search">
 							<Icon name="search" size={14} />
-							<input class="input" type="search" bind:value={filters.q} placeholder="Remarks, type, date, amount…" />
+							<input class="input" type="search" bind:value={filters.q} placeholder="Remarks, category, date, amount…" />
 						</span>
+					</label>
+					<label class="field">
+						<span class="label">Expense category</span>
+						<select class="select" bind:value={filters.expenseSource}>
+							<option value="">All categories</option>
+							{#each categoryFilters as source (source)}<option value={source}>{labelize(source)}</option>{/each}
+						</select>
 					</label>
 					<label class="field">
 						<span class="label">Type</span>
@@ -404,7 +442,7 @@
 										on:change={(event) => selection.selectAll(event.currentTarget.checked)} />
 								</th>
 							{/if}
-							<th>Date</th><th class="num">Amount</th><th>Remarks</th><th class="actions"><span class="sr-only">Actions</span></th>
+							<th>Date</th><th class="num">Amount</th><th>Expense category</th><th>Remarks</th>{#if showRunningNet}<th class="num">Net through entry</th>{/if}<th class="actions"><span class="sr-only">Actions</span></th>
 						</tr>
 					</thead>
 					<tbody>
@@ -419,7 +457,17 @@
 								{/if}
 								<td>{formatDate(row.date)}</td>
 								<td class="num amount"><strong class:pos={row.entry_type === 'credit'} class:neg={row.entry_type === 'debit'}>{formatINR(signedAmount(row))}</strong></td>
+								<td>
+									{#if row.expense_source}
+										<span class="badge">{labelize(row.expense_source)}</span>
+									{:else}
+										<span class="muted">{row.entry_type === 'debit' ? 'Uncategorized' : '—'}</span>
+									{/if}
+								</td>
 								<td class="muted">{row.remarks || '—'}</td>
+								{#if showRunningNet}
+									<td class="num amount"><strong class:pos={runningNets.get(row.id) > 0} class:neg={runningNets.get(row.id) < 0}>{formatINR(runningNets.get(row.id))}</strong></td>
+								{/if}
 								<td class="actions">
 									<span class="row-actions">
 										<button class="btn btn-ghost btn-icon btn-sm" type="button" aria-label="Edit entry" on:click={() => startEdit(row)}><Icon name="edit" size={15} /></button>
@@ -429,7 +477,7 @@
 							</tr>
 						{:else}
 							<tr>
-								<td colspan={$selection.active ? 5 : 4}>
+								<td colspan={5 + Number($selection.active) + Number(showRunningNet)}>
 									<div class="empty">
 										<span class="empty-icon"><Icon name="clipboard" size={20} /></span>
 										<h3>{loadingEntries ? 'Loading…' : activeFilterCount ? 'No entries match these filters' : 'No entries yet'}</h3>
@@ -444,13 +492,13 @@
 								{#if $selection.active}<td class="entry-selection-cell no-print"></td>{/if}
 								<td>Total credit</td>
 								<td class="num"><strong class="pos">{formatINR(totals.credit.amount)}</strong></td>
-								<td colspan="2"></td>
+								<td colspan={showRunningNet ? 4 : 3}></td>
 							</tr>
 							<tr>
 								{#if $selection.active}<td class="entry-selection-cell no-print"></td>{/if}
 								<td>Total debit</td>
 								<td class="num"><strong class="neg">{formatINR(totals.debit.amount)}</strong></td>
-								<td colspan="2"></td>
+								<td colspan={showRunningNet ? 4 : 3}></td>
 							</tr>
 						</tfoot>
 					{/if}
@@ -490,6 +538,15 @@
 				<select class="select" bind:value={draft.entry_type}><option value="credit">Credit</option><option value="debit">Debit</option></select>
 			</label>
 			<AmountField id="edit-sheet-amount" bind:value={draft.amount} />
+			{#if draft.entry_type === 'debit'}
+				<label class="field">
+					<span class="label">Expense category</span>
+					<select class="select" bind:value={draft.expense_source}>
+						<option value="">Uncategorized</option>
+						{#each editCategories as source (source)}<option value={source}>{labelize(source)}</option>{/each}
+					</select>
+				</label>
+			{/if}
 			<label class="field"><span class="label">Remarks</span><input class="input" bind:value={draft.remarks} /></label>
 		</form>
 	{/if}

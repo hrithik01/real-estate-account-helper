@@ -15,8 +15,9 @@ const db = new Database(dbPath);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const FINANCE_ENTRY_TYPE = "TEXT NOT NULL DEFAULT 'finance_taken' CHECK (entry_type IN ('finance_taken', 'payout'))";
+const SHEET_EXPENSE_SOURCE = "TEXT CHECK (entry_type = 'debit' OR expense_source IS NULL)";
 
 const timestampSlug = () => new Date().toISOString().replace(/[:.]/g, '-');
 
@@ -224,6 +225,7 @@ CREATE TABLE IF NOT EXISTS independent_sheet_entries (
 	entry_type TEXT NOT NULL CHECK (entry_type IN ('credit', 'debit')),
 	amount REAL NOT NULL CHECK (amount > 0),
 	remarks TEXT,
+	expense_source ${SHEET_EXPENSE_SOURCE},
 	created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -374,6 +376,13 @@ const runMigrations = () => {
 			db.transaction(() => {
 				ensureColumn('finance_entries', 'entry_type', FINANCE_ENTRY_TYPE);
 				db.pragma('user_version = 2');
+			}).immediate();
+		}
+		if (version < 3) {
+			backupDatabase('pre-sheet-expense-categories');
+			db.transaction(() => {
+				ensureColumn('independent_sheet_entries', 'expense_source', SHEET_EXPENSE_SOURCE);
+				db.pragma('user_version = 3');
 			}).immediate();
 		}
 		return;

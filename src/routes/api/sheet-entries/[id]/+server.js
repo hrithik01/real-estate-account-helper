@@ -7,9 +7,10 @@ import { getEntryForCompany, readSheetEntry } from '$lib/server/sheets.js';
 export const PUT = async ({ params, request, locals }) => {
 	const companyId = requireCompanyId(locals);
 	const id = parseId(params.id) ?? error(400, 'Invalid id.');
-	if (!getEntryForCompany(id, companyId)) error(404, 'Entry not found.');
-	const values = readSheetEntry(await readJson(request));
-	db.prepare('UPDATE independent_sheet_entries SET date = ?, entry_type = ?, amount = ?, remarks = ? WHERE id = ?').run(...values, id);
+	const body = await readJson(request);
+	const existing = getEntryForCompany(id, companyId) ?? error(404, 'Entry not found.');
+	const values = readSheetEntry(body, companyId, existing);
+	db.prepare('UPDATE independent_sheet_entries SET date = ?, entry_type = ?, amount = ?, remarks = ?, expense_source = ? WHERE id = ?').run(...values, id);
 	return json(db.prepare('SELECT * FROM independent_sheet_entries WHERE id = ?').get(id));
 };
 

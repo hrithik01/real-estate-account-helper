@@ -28,10 +28,9 @@ export const KINDS = {
 	}
 };
 
-export const parseLedgerDate = (value) => {
+export const parseLedgerDate = (value, fallback = 0) => {
 	const raw = String(value || '').trim();
-	if (!raw) return 0;
-	if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return Date.parse(`${raw}T00:00:00Z`) || 0;
+	if (!raw) return fallback;
 
 	const slashMatch = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
 	if (slashMatch) {
@@ -42,7 +41,8 @@ export const parseLedgerDate = (value) => {
 		return Date.UTC(year, month - 1, day);
 	}
 
-	return Date.parse(raw) || 0;
+	const timestamp = Date.parse(raw);
+	return Number.isFinite(timestamp) ? timestamp : fallback;
 };
 
 /** Orders by ledger date, then entry time, then id. `latest` is newest first. */
@@ -91,6 +91,8 @@ const selectSql = (config) => `
 	LEFT JOIN accounts a ON a.id = t.account_id
 	LEFT JOIN ledger_heads h ON h.company_id = t.company_id AND h.code = t.master_owner
 	WHERE t.company_id = ?`;
+
+export const scanTransactions = (kind, companyId) => db.prepare(selectSql(KINDS[kind])).iterate(companyId);
 
 const hydrate = ({ project_ids_csv, ...row }) => ({
 	...row,
