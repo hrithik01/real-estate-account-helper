@@ -5,6 +5,7 @@
 	import { formatDate, formatINR, formatShortDate, labelize, todayIso, toIsoDate, plural } from '$lib/format.js';
 	import { downloadCsv, slug } from '$lib/csv.js';
 	import { downloadTablePdf, pdfMoneyColor } from '$lib/pdf.js';
+	import { calculateSections, formulaText } from '$lib/report-calc.js';
 	import { toast } from '$lib/toast.js';
 	import Icon from '$lib/components/Icon.svelte';
 	import MultiSelect from '$lib/components/MultiSelect.svelte';
@@ -28,7 +29,12 @@
 		{ key: 'head', label: 'Master balance' }
 	];
 	const SIDES = ['income', 'expense'];
-	const blankFilters = () => ({ entityIds: [], projectIds: [], masterCodes: [], categories: [] });
+	const FILTER_FIELDS = ['entityIds', 'projectIds', 'masterCodes', 'categories'];
+	const MAX_FILTERS = 10;
+	let nextFilterId = 1;
+	const blankFilter = () => ({ id: nextFilterId++, heading: '', entityIds: [], projectIds: [], masterCodes: [], categories: [] });
+	const blankSide = () => ({ match: 'or', filters: [blankFilter()] });
+	const isBlank = (filter) => FILTER_FIELDS.every((field) => filter[field].length === 0);
 
 	let startDate = todayIso();
 	let endDate = todayIso();
@@ -39,8 +45,14 @@
 	let projects = [];
 	let masters = [];
 	let categoryOptions = { income: [], expense: [] };
-	let filters = { income: blankFilters(), expense: blankFilters() };
+	let filters = { income: blankSide(), expense: blankSide() };
 	let report = null;
+	/** Section headings by letter, as they were when the current report was run. */
+	let headings = {};
+	/** Filter id by section letter, as of the current report, so a + or − choice stays with its filter. */
+	let filterIds = {};
+	/** Chosen signs (1, -1 or 0) for the calculation, by report type and filter. */
+	let signs = {};
 	let running = false;
 	let exporting = false;
 	let columns = readColumns();
@@ -94,6 +106,27 @@
 	const cell = (value) => (value ? formatINR(value) : '–');
 
 	const reportSides = (type) => type === 'combined' ? SIDES : [type];
+	/** Letters run on across the visible sides: income A, B then expense C. */
+	const labelFilters = (current, type) => {
+		const labels = {};
+		let index = 0;
+		for (const side of reportSides(type)) {
+			for (const filter of current[side].filters) labels[filter.id] = String.fromCharCode(65 + index++);
+		}
+		return labels;
+	};
+	const updateSide = (side, change) => (filters = { ...filters, [side]: { ...filters[side], ...change } });
+	const addFilter = (side) => updateSide(side, { filters: [...filters[side].filters, blankFilter()] });
+	const removeFilter = (side, id) => updateSide(side, { filters: filters[side].filters.filter((filter) => filter.id !== id) });
+
+	const listNames = (names, noun, pluralNoun) => names.length > 6 ? plural(names.length, noun, pluralNoun) : names.join(', ');
+	const describeFilter = (names) => [
+		names.entities.length && `Entity: ${listNames(names.entities, 'entity', 'entities')}`,
+		names.projects.length && `Project: ${listNames(names.projects, 'project')}`,
+		names.masters.length && `Master balance: ${listNames(names.masters, 'master balance')}`,
+		names.categories.length && `Category: ${listNames(names.categories, 'category', 'categories')}`
+	].filter(Boolean).join(' + ');
+
 	const categoryOptionsFor = (categories) => categories.map((category) => ({ value: category, label: labelize(category) }));
 
 	$: entityOptions = entities.map((entity) => ({ value: String(entity.id), label: entity.name, hint: entity.entity_code }));
@@ -114,22 +147,105 @@
 	$: storage.set('ledger:report-entity-comments', showEntityComments ? '1' : '0');
 	$: storage.set('ledger:report-entity-cumulative', showEntityCumulative ? '1' : '0');
 	$: storage.set('ledger:report-entity-type', showEntityType ? '1' : '0');
+	$: filterLabels = labelFilters(filters, reportType);
 	$: filterSummaries = report ? reportSides(report.reportType).map((side) => {
-		const { entityIds, projectIds, masterCodes, categories } = report.appliedFilters[side];
-		const projectNames = projects.filter((project) => projectIds.includes(project.id)).map((project) => project.property_name);
-		const masterNames = masters.filter((master) => masterCodes.includes(master.code)).map((master) => master.name);
+		const { match, filters: applied } = report.appliedFilters[side];
+		const named = applied.map((filter) => ({
+			label: filter.label,
+			entities: entities.filter((entity) => filter.entityIds.includes(entity.id)).map((entity) => entity.name),
+			projects: projects.filter((project) => filter.projectIds.includes(project.id)).map((project) => project.property_name),
+			masters: masters.filter((master) => filter.masterCodes.includes(master.code)).map((master) => master.name),
+			categories: filter.categories.map(labelize)
+		}));
+		// Letterhead headings only hold for a single filter; with several, no one project or master covers every entry.
+		const only = named.length === 1 ? named[0] : { entities: [], projects: [], masters: [], categories: [] };
 		return {
 			side,
-			projectNames,
-			masterNames,
-			text: [
-				entityIds.length ? plural(entityIds.length, 'entity', 'entities') : 'All entities',
-				projectNames.join(', ') || 'All projects',
-				masterNames.join(', ') || 'All master balances',
-				categories.map(labelize).join(', ') || 'All categories'
-			].join(' · ')
+			named,
+			projectNames: only.projects,
+			masterNames: only.masters,
+			text: named.length > 1
+				? named.map((filter) => `${filter.label} (${describeFilter(filter)})`).join(` ${match.toUpperCase()} `)
+				: [
+						listNames(only.entities, 'entity', 'entities') || 'All entities',
+						only.projects.join(', ') || 'All projects',
+						only.masters.join(', ') || 'All master balances',
+						only.categories.join(', ') || 'All categories'
+					].join(' · ')
 		};
 	}) : [];
+
+	// Statements are split into sections once a side has several filters or any section is given a heading.
+	$: isSectioned = Boolean(report) && (
+		Object.keys(headings).length > 0 || reportSides(report.reportType).some((side) => report.appliedFilters[side].filters.length > 1)
+	);
+	$: sectionGroups = isSectioned ? sections.map((section) => {
+		const { list, repeated } = report.sections[section.side];
+		const applied = Object.fromEntries((filterSummaries.find((summary) => summary.side === section.side)?.named || []).map((filter) => [filter.label, filter]));
+		return {
+			...section,
+			repeated,
+			parts: list.map((part, index) => ({
+				...part,
+				key: `${section.side}-${part.labels.join('-')}`,
+				side: section.side,
+				first: index === 0,
+				rows: part.rows || section.rows,
+				letters: part.labels.join(' & '),
+				name: `Section ${part.labels.join(' AND ')}`,
+				heading: part.labels.map((label) => headings[label]).filter(Boolean).join(' · '),
+				rule: part.labels.map((label) => applied[label] && describeFilter(applied[label])).filter(Boolean).join(' AND ') || `All ${section.side === 'income' ? 'income' : 'expenses'}`
+			}))
+		};
+	}) : [];
+	$: entryTables = isSectioned
+		? sectionGroups.flatMap((group) => group.parts)
+		: sections.map((section) => ({ ...section, key: section.side, first: true }));
+
+	const repeatedLabel = 'Less: repeating entries, already counted in another section';
+	const SIGNS = [
+		{ value: 1, text: '+', label: 'Add' },
+		{ value: -1, text: '−', label: 'Subtract' },
+		{ value: 0, text: 'Off', label: 'Leave out' }
+	];
+	// Income is added and expense subtracted to begin with; a report with one side starts with everything added.
+	$: calcTerms = sectionGroups.flatMap((group) => group.parts).map((part) => {
+		const signKey = `${report.reportType}:${part.side}:${part.labels.map((label) => filterIds[label]).join('-')}`;
+		return { ...part, signKey, sign: signs[signKey] ?? (report.reportType === 'combined' && part.side === 'expense' ? -1 : 1) };
+	});
+	$: calculation = calcTerms.length > 1 ? {
+		...calculateSections(calcTerms),
+		formula: formulaText(calcTerms, (term) => term.labels.length > 1 ? `(${term.labels.join(' AND ')})` : term.labels[0]),
+		amounts: formulaText(calcTerms, (term) => formatINR(term.total))
+	} : null;
+	const setSign = (term, sign) => (signs = { ...signs, [term.signKey]: sign });
+	$: onceNote = calculation ? `${plural(calculation.affected, 'repeating entry is', 'repeating entries are')} counted more than once in ${calculation.formula}. This is the result with each entry counted once.` : '';
+
+	/** Per side with several sections: the entries found in more than one of them, each listed once. */
+	$: repeatGroups = sectionGroups.filter((group) => group.parts.length > 1).map((group) => {
+		const letters = group.parts.map((part) => part.letters);
+		const rows = group.rows.filter((row) => row.matches.length > 1);
+		return {
+			side: group.side,
+			title: `Repeating ${group.side} entries`,
+			rows,
+			total: rows.reduce((sum, row) => sum + Number(row.amount || 0), 0),
+			none: letters.length === 2
+				? `There are no repeating entries. No ${group.side} entry is in both Section ${letters[0]} and Section ${letters[1]}.`
+				: `There are no repeating entries. No ${group.side} entry is in more than one of Sections ${letters.join(', ')}.`
+		};
+	});
+	/** Letters of the sections an entry belongs to. Rows list filter positions, not letters. */
+	const sectionLabels = (row, side) => {
+		const { match, filters: applied, blankLabel } = report.appliedFilters[side];
+		if (applied.length === 0) return [blankLabel];
+		return match === 'and' ? applied.map((filter) => filter.label) : row.matches.map((index) => applied[index].label);
+	};
+	const alsoIn = (row, part) => {
+		if (!part.labels || part.labels.length > 1) return '';
+		const others = sectionLabels(row, part.side).filter((label) => label !== part.labels[0]);
+		return others.length ? `Also in Section ${others.join(', ')}` : '';
+	};
 
 	const runReport = async () => {
 		if (startDate > endDate) return toast.error('Start date must be on or before the end date.');
@@ -142,14 +258,24 @@
 				sortOrder
 			});
 			for (const side of reportSides(reportType)) {
-				const prefix = reportType === 'combined' ? `${side}.` : '';
-				const { entityIds, projectIds, masterCodes, categories } = filters[side];
-				if (entityIds.length) params.set(`${prefix}entityIds`, entityIds.join(','));
-				if (projectIds.length) params.set(`${prefix}projectIds`, projectIds.join(','));
-				if (masterCodes.length) params.set(`${prefix}masterCodes`, masterCodes.join(','));
-				for (const category of categories) params.append(`${prefix}categories`, category);
+				params.set(`${side}.filters`, JSON.stringify({
+					match: filters[side].match,
+					filters: filters[side].filters.map(({ id, heading, entityIds, projectIds, ...rest }) => ({
+						...rest,
+						label: filterLabels[id],
+						entityIds: entityIds.map(Number),
+						projectIds: projectIds.map(Number)
+					}))
+				}));
 			}
+			const nextFilterIds = Object.fromEntries(Object.entries(filterLabels).map(([id, label]) => [label, id]));
+			const nextHeadings = Object.fromEntries(reportSides(reportType)
+				.flatMap((side) => filters[side].filters.every(isBlank) ? filters[side].filters.slice(0, 1) : filters[side].filters.filter((filter) => !isBlank(filter)))
+				.map((filter) => [filterLabels[filter.id], filter.heading.trim()])
+				.filter(([, heading]) => heading));
 			report = await api(`/api/reports?${params}`);
+			headings = nextHeadings;
+			filterIds = nextFilterIds;
 		} catch (err) {
 			toast.error(err.message);
 		} finally {
@@ -167,6 +293,10 @@
 			`${slug(data.company.name)}-report-${report.start}-to-${report.end}.csv`,
 			[
 				{ label: 'Type', value: (row) => (row.side === 'income' ? 'Income' : 'Expense') },
+				...(isSectioned ? [
+					{ label: 'Section', value: (row) => sectionLabels(row, row.side).join(' & ') },
+					{ label: 'Section heading', value: (row) => sectionLabels(row, row.side).map((label) => headings[label]).filter(Boolean).join(' & ') }
+				] : []),
 				{ label: 'Date', value: (row) => row.date },
 				{ label: 'Entity', value: (row) => row.entity_name },
 				...(expenseOnly ? [amountColumn, commentsColumn] : []),
@@ -228,6 +358,17 @@
 		}
 	};
 
+	/** The closing row of a section's PDF table fills only the date, entity and amount columns. */
+	const withSectionTotal = (section, tableColumns) => tableColumns.map((column) => ({
+		...column,
+		value: (row) => {
+			if (!row.sectionTotal) return column.value(row);
+			if (column.label === 'Date') return 'Total';
+			if (column.label === 'Entity') return plural(section.rows.length, 'entry', 'entries');
+			return column.label === 'Amount' ? formatINR(section.total) : '';
+		}
+	}));
+
 	const exportPdf = async () => {
 		const company = data.company;
 		const title = `${labelize(report.reportType)} report`;
@@ -237,6 +378,53 @@
 		color: (row) => pdfMoneyColor(credit ?? (row[field] >= 0))
 		});
 		const pdfSections = [];
+		if (isSectioned) {
+			pdfSections.push({
+				title: 'Section totals',
+				rows: sectionGroups.flatMap((group) => [
+					...group.parts.map((part) => ({ name: part.name, text: [part.heading, part.rule].filter(Boolean).join('\n'), side: group.side, count: part.count, total: part.total })),
+					...(group.repeated.count ? [{ name: '', text: repeatedLabel, count: -group.repeated.count, total: -group.repeated.total }] : []),
+					{ name: `Total ${group.title.toLowerCase()}`, text: '', side: group.side, count: group.rows.length, total: group.total }
+				]),
+				totals: report.reportType === 'combined' ? [{ name: 'Net', text: '', count: '', total: report.net }] : [],
+				columns: [
+					{ label: 'Section', width: 130, value: (row) => row.name },
+					{ label: 'Details', value: (row) => row.text },
+					{ label: 'Entries', width: 60, numeric: true, value: (row) => row.count },
+					{ label: 'Total', width: 110, numeric: true, value: (row) => formatINR(row.total), color: (row) => row.side && pdfMoneyColor(row.side === 'income') }
+				]
+			});
+		}
+		if (calculation?.formula) {
+			pdfSections.push({
+				title: 'Calculation',
+				rows: [
+					{ name: calculation.formula, text: calculation.amounts, total: calculation.result },
+					...(calculation.affected ? [{ name: 'Each entry counted once', text: onceNote, total: calculation.once }] : [])
+				],
+				columns: [
+					{ label: 'Formula', width: 170, value: (row) => row.name },
+					{ label: 'Details', value: (row) => row.text },
+					{ label: 'Result', width: 110, numeric: true, value: (row) => formatINR(row.total) }
+				]
+			});
+		}
+		for (const group of repeatGroups) {
+			pdfSections.push({
+				title: group.title,
+				rows: group.rows,
+				totals: group.rows.length ? [{ sectionTotal: true }] : [],
+				repeatTitle: true,
+				emptyText: group.none,
+				columns: withSectionTotal(group, [
+					{ label: 'Date', width: 72, value: (row) => formatDate(row.date) },
+					{ label: 'Entity', value: (row) => row.entity_name },
+					{ label: 'In sections', width: 90, value: (row) => sectionLabels(row, group.side).join(' & ') },
+					amountColumn('Amount', 'amount', group.side === 'income'),
+					{ label: 'Comments', value: (row) => row.comments }
+				])
+			});
+		}
 		if (report.heads.length) {
 			pdfSections.push({
 				title: 'Master balances', rows: report.heads,
@@ -251,16 +439,20 @@
 		for (const section of sections) {
 			if (section.crossTab?.rows.length) pdfSections.push(...crossTabPdfSections(section));
 		}
-		for (const section of sections) {
+		for (const section of entryTables) {
 			const isIncome = section.side === 'income';
 			pdfSections.push({
-				title: section.title, rows: section.rows,
-				columns: [
+				title: isSectioned ? [section.name, section.side === 'income' ? 'Income' : 'Expense', section.heading || section.rule].join(' · ') : section.title,
+				rows: section.rows,
+				totals: isSectioned ? [{ sectionTotal: true }] : [],
+				repeatTitle: isSectioned,
+				columns: withSectionTotal(section, [
 					{ label: 'Date', width: 72, value: (row) => formatDate(row.date) },
 					{ label: 'Entity', value: (row) => [
 						row.entity_name,
 						showEntityType && row.entity_type && labelize(row.entity_type),
-						showEntityComments && row.entity_comments
+						showEntityComments && row.entity_comments,
+						alsoIn(row, section)
 					].filter(Boolean).join('\n') },
 					...(columns[section.side].projects ? [{ label: 'Projects', value: (row) => row.project_names }] : []),
 					...(columns[section.side].type ? [{ label: 'Mode', width: 44, value: (row) => labelize(row.payment_mode) }] : []),
@@ -269,7 +461,7 @@
 					amountColumn('Amount', 'amount', isIncome),
 					...(showEntityCumulative ? [amountColumn('Entity cumulative', 'entity_cumulative', isIncome)] : []),
 					{ label: 'Comments', value: (row) => row.comments }
-				]
+				])
 			});
 		}
 		exporting = true;
@@ -359,24 +551,48 @@
 		{#each reportSides(reportType) as side (side)}
 			<fieldset class="report-filters">
 				<legend>{side === 'income' ? 'Income filters' : 'Expense filters'}</legend>
-				<div class="form-grid">
-					<div class="field">
-						<label class="label" for="report-{side}-entities">Entities</label>
-						<MultiSelect id="report-{side}-entities" options={entityOptions} bind:value={filters[side].entityIds} placeholder="All entities" />
+				{#if filters[side].filters.length > 1}
+					<div class="match">
+						<div class="segmented" role="radiogroup" aria-label="How to combine {side} filters">
+							{#each ['and', 'or'] as match}
+								<button type="button" role="radio" aria-checked={filters[side].match === match} class:active={filters[side].match === match} on:click={() => updateSide(side, { match })}>{match.toUpperCase()}</button>
+							{/each}
+						</div>
+						<span class="hint">{filters[side].match === 'and' ? `Lists only ${side} entries that match every filter. They form one joint section.` : `Lists ${side} entries that match any one of the filters. Each filter is its own section.`}</span>
 					</div>
-					<div class="field">
-						<label class="label" for="report-{side}-projects">Projects</label>
-						<MultiSelect id="report-{side}-projects" options={projectOptions} bind:value={filters[side].projectIds} placeholder="All projects" />
+				{/if}
+				{#each filters[side].filters as filter, index (filter.id)}
+					{#if index > 0}<div class="joiner">{filters[side].match.toUpperCase()}</div>{/if}
+					<div class="filter-block">
+						<div class="filter-head">
+							<strong>Section {filterLabels[filter.id]}</strong>
+							<input class="input heading-input" type="text" maxlength="120" bind:value={filter.heading} aria-label="Heading for section {filterLabels[filter.id]}" placeholder="Heading (optional), e.g. Money infused by Balaji Group" />
+							{#if filters[side].filters.length > 1}
+								{#if isBlank(filter)}<span class="hint">{filters[side].filters.every(isBlank) ? 'Nothing selected yet.' : 'Nothing selected, so this section is ignored.'}</span>{/if}
+								<button class="btn btn-ghost btn-sm" type="button" aria-label="Remove section {filterLabels[filter.id]}" on:click={() => removeFilter(side, filter.id)}><Icon name="x" size={14} /> Remove</button>
+							{/if}
+						</div>
+						<div class="form-grid">
+							<div class="field">
+								<label class="label" for="report-{side}-{filter.id}-entities">Entities</label>
+								<MultiSelect id="report-{side}-{filter.id}-entities" options={entityOptions} bind:value={filter.entityIds} placeholder="All entities" />
+							</div>
+							<div class="field">
+								<label class="label" for="report-{side}-{filter.id}-projects">Projects</label>
+								<MultiSelect id="report-{side}-{filter.id}-projects" options={projectOptions} bind:value={filter.projectIds} placeholder="All projects" />
+							</div>
+							<div class="field">
+								<label class="label" for="report-{side}-{filter.id}-masters">Master balances</label>
+								<MultiSelect id="report-{side}-{filter.id}-masters" options={masterOptions} bind:value={filter.masterCodes} placeholder="All master balances" />
+							</div>
+							<div class="field">
+								<label class="label" for="report-{side}-{filter.id}-categories">Categories</label>
+								<MultiSelect id="report-{side}-{filter.id}-categories" options={categoryOptions[side]} bind:value={filter.categories} placeholder="All categories" />
+							</div>
+						</div>
 					</div>
-					<div class="field">
-						<label class="label" for="report-{side}-masters">Master balances</label>
-						<MultiSelect id="report-{side}-masters" options={masterOptions} bind:value={filters[side].masterCodes} placeholder="All master balances" />
-					</div>
-					<div class="field">
-						<label class="label" for="report-{side}-categories">Categories</label>
-						<MultiSelect id="report-{side}-categories" options={categoryOptions[side]} bind:value={filters[side].categories} placeholder="All categories" />
-					</div>
-				</div>
+				{/each}
+				<button class="btn btn-sm add-filter" type="button" disabled={filters[side].filters.length >= MAX_FILTERS} on:click={() => addFilter(side)}><Icon name="plus" size={14} /> Add {side} filter</button>
 			</fieldset>
 		{/each}
 		<div class="run">
@@ -432,6 +648,124 @@
 		</article>
 		{/if}
 	</section>
+
+	{#if isSectioned}
+		<section class="card heads-section">
+			<div class="card-header"><h2>Section totals</h2></div>
+			<div class="table-wrap">
+				<table class="table section-totals">
+					<thead><tr><th>Section</th><th>Details</th><th class="num">Entries</th><th class="num">Total</th></tr></thead>
+					<tbody>
+						{#each sectionGroups as group (group.side)}
+							{#each group.parts as part (part.key)}
+								<tr>
+									<td class="primary nowrap"><span class="badge {group.side === 'income' ? 'badge-pos' : 'badge-neg'}">{part.name}</span></td>
+									<td>{#if part.heading}<strong>{part.heading}</strong><span class="cell-sub">{part.rule}</span>{:else}{part.rule}{/if}</td>
+									<td class="num">{part.count}</td>
+									<td class="num amount {group.side}">{formatINR(part.total)}</td>
+								</tr>
+							{/each}
+							{#if group.repeated.count > 0}
+								<tr>
+									<td></td>
+									<td>{repeatedLabel}</td>
+									<td class="num">-{group.repeated.count}</td>
+									<td class="num amount">{formatINR(-group.repeated.total)}</td>
+								</tr>
+							{/if}
+							<tr class="side-total">
+								<td colspan="2">Total {group.title.toLowerCase()}</td>
+								<td class="num">{group.rows.length}</td>
+								<td class="num amount {group.side}">{formatINR(group.total)}</td>
+							</tr>
+						{/each}
+					</tbody>
+					{#if report.reportType === 'combined'}
+						<tfoot><tr><td colspan="3">Net</td><td class="num amount">{formatINR(report.net)}</td></tr></tfoot>
+					{/if}
+				</table>
+			</div>
+		</section>
+	{/if}
+
+	{#if calculation}
+		<section class="card heads-section">
+			<div class="card-header">
+				<div>
+					<h2>Calculation</h2>
+					<p class="no-print">Choose + to add a section, − to subtract it, or Off to leave it out.</p>
+				</div>
+			</div>
+			<div class="calc-terms no-print">
+				{#each calcTerms as term (term.key)}
+					<div class="calc-term">
+						<div class="calc-name">
+							<span class="badge {term.side === 'income' ? 'badge-pos' : 'badge-neg'}">{term.name}</span>
+							<span>{term.heading || term.rule}</span>
+						</div>
+						<span class="calc-amount amount {term.side}">{formatINR(term.total)}</span>
+						<div class="segmented" role="radiogroup" aria-label="{term.name} in the calculation">
+							{#each SIGNS as option}
+								<button type="button" role="radio" aria-checked={term.sign === option.value} aria-label="{option.label} {term.name}" class:active={term.sign === option.value} on:click={() => setSign(term, option.value)}>{option.text}</button>
+							{/each}
+						</div>
+					</div>
+				{/each}
+			</div>
+			<div class="calc-result">
+				{#if calculation.formula}
+					<div class="calc-line">
+						<div><strong>{calculation.formula}</strong><span class="cell-sub">{calculation.amounts}</span></div>
+						<strong class="calc-value">{formatINR(calculation.result)}</strong>
+					</div>
+					{#if calculation.affected > 0}
+						<div class="calc-line">
+							<div><strong>Each entry counted once</strong><span class="cell-sub">{onceNote}</span></div>
+							<strong class="calc-value">{formatINR(calculation.once)}</strong>
+						</div>
+					{/if}
+				{:else}
+					<p>Choose at least one section to calculate.</p>
+				{/if}
+			</div>
+		</section>
+	{/if}
+
+	{#each repeatGroups as group (group.side)}
+		<section class="card repeat-section">
+			<div class="card-header">
+				<div>
+					<h2>{group.title}</h2>
+					<p>{group.rows.length ? 'Entries that are in more than one section. Each is listed once here.' : group.none}</p>
+				</div>
+			</div>
+			{#if group.rows.length > 0}
+				<div class="table-wrap">
+					<table class="table">
+						<thead><tr><th>Date</th><th>Entity</th><th>In sections</th><th class="num">Amount</th><th>Comments</th></tr></thead>
+						<tbody>
+							{#each group.rows as row (row.id)}
+								<tr>
+									<td class="nowrap">{formatShortDate(row.date)}</td>
+									<td class="primary">{row.entity_name || '—'}</td>
+									<td class="nowrap">{sectionLabels(row, group.side).join(' & ')}</td>
+									<td class="num amount {group.side}">{formatINR(row.amount)}</td>
+									<td class="comments">{row.comments || '—'}</td>
+								</tr>
+							{/each}
+						</tbody>
+						<tfoot>
+							<tr>
+								<td colspan="3">Total · {plural(group.rows.length, 'repeating entry', 'repeating entries')}</td>
+								<td class="num amount {group.side}">{formatINR(group.total)}</td>
+								<td></td>
+							</tr>
+						</tfoot>
+					</table>
+				</div>
+			{/if}
+		</section>
+	{/each}
 
 	{#if report.heads.length > 0}
 		<section class="card heads-section">
@@ -505,13 +839,23 @@
 		{/if}
 	{/each}
 
-	{#each sections as section (section.side)}
-		<section class="card report-section">
+	{#each entryTables as section (section.key)}
+		<section class="card report-section" class:sectioned={isSectioned} class:is-income={section.side === 'income'}>
 			<div class="card-header">
 				<div>
-					<h2>{section.title}</h2>
+					{#if isSectioned}
+						<div class="section-heading">
+							<span class="badge {section.side === 'income' ? 'badge-pos' : 'badge-neg'}">{section.name} · {section.side === 'income' ? 'Income' : 'Expense'}</span>
+							<h2>{section.heading || section.rule}</h2>
+						</div>
+						{#if section.heading}<p>{section.rule}</p>{/if}
+						<p>{plural(section.count, 'entry', 'entries')} · <strong class={section.side}>{formatINR(section.total)}</strong></p>
+					{:else}
+						<h2>{section.title}</h2>
+					{/if}
 					{#if showEntityCumulative}<p class="no-print">Entity cumulative is a running total per entity in date order, regardless of display order.</p>{/if}
 				</div>
+				{#if section.first}
 				<div class="chip-row no-print">
 					{#each COLUMN_DEFS as column}
 						<button type="button" class="toggle-chip" class:on={columns[section.side][column.key]} aria-pressed={columns[section.side][column.key]} on:click={() => toggleColumn(section.side, column.key)}>{column.label}</button>
@@ -529,6 +873,7 @@
 						Entity comments
 					</label>
 				</div>
+				{/if}
 			</div>
 			<div class="table-wrap">
 				<table class="table">
@@ -558,6 +903,7 @@
 								<td class="nowrap">{formatShortDate(row.date)}</td>
 								<td class="primary">
 									{row.entity_name || '—'}
+									{#if isSectioned && alsoIn(row, section)}<span class="badge also-in">{alsoIn(row, section)}</span>{/if}
 									{#if (showEntityType && row.entity_type) || (showEntityComments && row.entity_comments)}
 										<span class="cell-sub">
 											{#if showEntityType && row.entity_type}{labelize(row.entity_type)}{/if}
@@ -581,18 +927,18 @@
 								{#if section.side !== 'expense'}<td class="comments">{row.comments || '—'}</td>{/if}
 							</tr>
 						{:else}
-							<tr><td colspan="9"><div class="empty"><h3>No {section.title.toLowerCase()} in this period</h3></div></td></tr>
+							<tr><td colspan="9"><div class="empty"><h3>{isSectioned ? `No entries in ${section.name}` : `No ${section.title.toLowerCase()} in this period`}</h3></div></td></tr>
 						{/each}
 					</tbody>
 					{#if section.rows.length > 0}
 						<tfoot>
 							<tr>
 								{#if section.side === 'expense'}
-									<td colspan="2">Total · {plural(section.rows.length, 'entry', 'entries')}</td>
+									<td colspan="2">{isSectioned ? `${section.name} total` : 'Total'} · {plural(section.rows.length, 'entry', 'entries')}</td>
 									<td class="num amount {section.side}">{formatINR(section.total)}</td>
 									{#if expenseTrailingColumns > 0}<td colspan={expenseTrailingColumns}></td>{/if}
 								{:else}
-									<td colspan={2 + Object.values(columns[section.side]).filter(Boolean).length}>Total · {plural(section.rows.length, 'entry', 'entries')}</td>
+									<td colspan={2 + Object.values(columns[section.side]).filter(Boolean).length}>{isSectioned ? `${section.name} total` : 'Total'} · {plural(section.rows.length, 'entry', 'entries')}</td>
 									<td class="num amount {section.side}">{formatINR(section.total)}</td>
 									<td colspan={(showEntityCumulative ? 1 : 0) + 1}></td>
 								{/if}
@@ -620,6 +966,109 @@
 	.report-filters legend {
 		padding: 0 6px;
 		font-weight: 600;
+	}
+	.match,
+	.filter-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 12px;
+		margin-bottom: 10px;
+	}
+	.match .segmented {
+		width: 160px;
+	}
+	.filter-head .btn {
+		margin-left: auto;
+	}
+	.hint {
+		font-size: 12px;
+		color: var(--muted);
+	}
+	.heading-input {
+		flex: 1 1 260px;
+		max-width: 460px;
+	}
+	.section-totals .side-total td {
+		font-weight: 650;
+		color: var(--text);
+		background: var(--surface-2);
+	}
+	.section-totals .side-total td.income {
+		color: var(--pos);
+	}
+	.section-totals .side-total td.expense {
+		color: var(--neg);
+	}
+	.calc-term,
+	.calc-line {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 16px;
+		padding: 10px 20px;
+		border-bottom: 1px solid var(--border);
+	}
+	.calc-name {
+		display: flex;
+		flex: 1 1 240px;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px 10px;
+		min-width: 0;
+	}
+	.calc-term .segmented {
+		width: 168px;
+	}
+	.calc-amount {
+		font-variant-numeric: tabular-nums;
+	}
+	.calc-result {
+		background: var(--surface-2);
+		border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+	}
+	.calc-result > p {
+		padding: 14px 20px;
+		color: var(--muted);
+	}
+	.calc-line {
+		padding: 14px 20px;
+	}
+	.calc-line:last-child {
+		border-bottom: 0;
+	}
+	.calc-line > div {
+		flex: 1 1 240px;
+		min-width: 0;
+	}
+	.calc-value {
+		font-size: 18px;
+		font-variant-numeric: tabular-nums;
+	}
+	.report-section.sectioned {
+		margin-bottom: 28px;
+		border-top: 4px solid var(--neg);
+	}
+	.report-section.sectioned.is-income {
+		border-top-color: var(--pos);
+	}
+	.section-heading {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 10px;
+	}
+	.also-in {
+		margin-left: 6px;
+	}
+	.joiner {
+		margin: 12px 0;
+		font-size: 12px;
+		font-weight: 650;
+		color: var(--accent);
+	}
+	.add-filter {
+		margin-top: 12px;
 	}
 	.run {
 		justify-self: end;
@@ -710,6 +1159,26 @@
 			border: 0;
 			border-radius: 0;
 			margin-bottom: 6mm;
+		}
+		.report-section.sectioned {
+			border-top: 0.6mm solid #000;
+			padding-top: 2mm;
+			margin-bottom: 9mm;
+		}
+		.calc-result {
+			background: none;
+		}
+		.calc-line {
+			padding: 1.5mm 2mm;
+		}
+		.repeat-section .card-header,
+		.report-section .card-header {
+			break-after: avoid;
+		}
+		/* Browsers repeat a tfoot on every page; a section's total belongs only at its end. */
+		.repeat-section tfoot,
+		.report-section.sectioned tfoot {
+			display: table-row-group;
 		}
 		.card-header {
 			padding: 0 0 2mm;
