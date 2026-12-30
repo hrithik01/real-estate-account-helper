@@ -136,13 +136,26 @@
 		</div>
 		<ul class="list">
 			{#each dash?.heads || [] as head}
-				<li>
-					<span class="head-code">{head.code}</span>
-					<span class="grow">
-						<strong>{head.name}</strong>
-						<span class="cell-sub">{plural(head.usage_count, 'entry', 'entries')}</span>
-					</span>
-					<span class="amount" class:neg={head.balance < 0}>{formatINR(head.balance)}</span>
+				<li class:with-breakdown={head.breakdown}>
+					<div class="balance-row">
+						<span class="head-code">{head.code}</span>
+						<span class="grow">
+							<strong>{head.name}</strong>
+							<span class="cell-sub">{plural(head.usage_count, 'entry', 'entries')}</span>
+						</span>
+						<span class="balance-total">
+							{#if head.breakdown}<span class="cell-sub">Total</span>{/if}
+							<span class="amount" class:neg={head.balance < 0}>{formatINR(head.balance)}</span>
+						</span>
+					</div>
+					{#if head.breakdown}
+						<dl class="balance-breakdown">
+							<dt>Cash</dt>
+							<dd class="amount" class:neg={head.breakdown.cash < 0}>{formatINR(head.breakdown.cash)}</dd>
+							<dt>Vistara LLP · Axis Bank</dt>
+							<dd class="amount" class:neg={head.breakdown.axis < 0}>{formatINR(head.breakdown.axis)}</dd>
+						</dl>
+					{/if}
 				</li>
 			{/each}
 		</ul>
@@ -261,6 +274,35 @@
 	.list li + li {
 		border-top: 1px solid var(--border);
 		border-radius: 0;
+	}
+	.list .with-breakdown {
+		flex-direction: column;
+		align-items: stretch;
+		gap: 8px;
+	}
+	.balance-row {
+		display: flex;
+		flex: 1;
+		align-items: center;
+		gap: 12px;
+		min-width: 0;
+	}
+	.balance-total,
+	.balance-breakdown dd {
+		text-align: right;
+	}
+	.balance-breakdown {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		gap: 6px 12px;
+		margin: 0 0 0 52px;
+		font-size: 12px;
+	}
+	.balance-breakdown dt {
+		color: var(--muted);
+	}
+	.balance-breakdown dd {
+		margin: 0;
 	}
 	.grow {
 		flex: 1;

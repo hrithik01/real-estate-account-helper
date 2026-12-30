@@ -46,6 +46,26 @@ export const GET = ({ url, locals }) => {
 	const accounts = db
 		.prepare('SELECT id, bank_name, account_holder, account_number, account_balance FROM accounts WHERE company_id = ? ORDER BY account_holder COLLATE NOCASE')
 		.all(companyId);
+	const heads = listHeadBalances(companyId);
+	const firmMain = heads.find((head) => head.name.toLowerCase() === 'firm main');
+	const axisAccount = accounts.find((account) =>
+		account.account_holder.toLowerCase() === 'vistara llp' &&
+		['axis', 'axis bank'].includes(account.bank_name.toLowerCase())
+	);
+	if (firmMain && axisAccount) {
+		const { cash, axis } = db.prepare(`
+			WITH movements AS (
+				SELECT amount, payment_mode, account_id FROM income WHERE company_id = @companyId AND master_owner = @code
+				UNION ALL
+				SELECT -amount, payment_mode, account_id FROM expenses WHERE company_id = @companyId AND master_owner = @code
+			)
+			SELECT COALESCE(SUM(amount) FILTER (WHERE payment_mode = 'cash'), 0) AS cash,
+				COALESCE(SUM(amount) FILTER (WHERE payment_mode = 'account' AND account_id = @accountId), 0) AS axis
+			FROM movements
+		`).get({ companyId, code: firmMain.code, accountId: axisAccount.id });
+		// Master opening balances have no payment mode. Include Firm Main's opening balance in cash.
+		firmMain.breakdown = { cash: firmMain.opening_balance + cash, axis };
+	}
 
 	const recent = db
 		.prepare(
@@ -66,7 +86,7 @@ export const GET = ({ url, locals }) => {
 		trend: months.map((key) => ({ month: key, income: incomeByMonth.get(key) || 0, expense: expenseByMonth.get(key) || 0 })),
 		accounts,
 		total_account_balance: accounts.reduce((sum, account) => sum + Number(account.account_balance || 0), 0),
-		heads: listHeadBalances(companyId),
+		heads,
 		recent
 	});
 };
