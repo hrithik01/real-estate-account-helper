@@ -15,8 +15,12 @@ const db = new Database(dbPath);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 5;
 const FINANCE_ENTRY_TYPE = "TEXT NOT NULL DEFAULT 'finance_taken' CHECK (entry_type IN ('finance_taken', 'payout'))";
+// The entity (partner) a master balance belongs to; empty for the company's own balance.
+const HEAD_ENTITY = 'INTEGER REFERENCES entities(id) ON DELETE SET NULL';
+// A partner's share of the company in percent.
+const HEAD_SHARE = 'REAL CHECK (share > 0 AND share <= 100)';
 const SHEET_EXPENSE_SOURCE = "TEXT CHECK (entry_type = 'debit' OR expense_source IS NULL)";
 
 const timestampSlug = () => new Date().toISOString().replace(/[:.]/g, '-');
@@ -157,6 +161,8 @@ CREATE TABLE IF NOT EXISTS ledger_heads (
 	name TEXT NOT NULL,
 	opening_balance REAL NOT NULL DEFAULT 0,
 	sort_order INTEGER NOT NULL DEFAULT 0,
+	entity_id ${HEAD_ENTITY},
+	share ${HEAD_SHARE},
 	created_at TEXT NOT NULL DEFAULT (datetime('now')),
 	UNIQUE (company_id, code)
 );
@@ -383,6 +389,20 @@ const runMigrations = () => {
 			db.transaction(() => {
 				ensureColumn('independent_sheet_entries', 'expense_source', SHEET_EXPENSE_SOURCE);
 				db.pragma('user_version = 3');
+			}).immediate();
+		}
+		if (version < 4) {
+			backupDatabase('pre-partner-mapping');
+			db.transaction(() => {
+				ensureColumn('ledger_heads', 'entity_id', HEAD_ENTITY);
+				db.pragma('user_version = 4');
+			}).immediate();
+		}
+		if (version < 5) {
+			backupDatabase('pre-partner-shares');
+			db.transaction(() => {
+				ensureColumn('ledger_heads', 'share', HEAD_SHARE);
+				db.pragma('user_version = 5');
 			}).immediate();
 		}
 		return;

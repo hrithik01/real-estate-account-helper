@@ -78,6 +78,7 @@ export const listHeadBalances = (companyId) => {
 	const totals = db
 		.prepare(
 			`SELECT h.id,
+				(SELECT name FROM entities WHERE id = h.entity_id) AS entity_name,
 				COALESCE((SELECT SUM(amount) FROM income WHERE company_id = h.company_id AND master_owner = h.code), 0) AS total_income,
 				COALESCE((SELECT SUM(amount) FROM expenses WHERE company_id = h.company_id AND master_owner = h.code), 0) AS total_expense,
 				(SELECT COUNT(*) FROM income WHERE company_id = h.company_id AND master_owner = h.code)
@@ -88,9 +89,10 @@ export const listHeadBalances = (companyId) => {
 		.all(companyId);
 	const byId = new Map(totals.map((row) => [row.id, row]));
 	return listHeads(companyId).map((head) => {
-		const row = byId.get(head.id) || { total_income: 0, total_expense: 0, usage_count: 0 };
+		const row = byId.get(head.id) || { entity_name: null, total_income: 0, total_expense: 0, usage_count: 0 };
 		return {
 			...head,
+			entity_name: row.entity_name,
 			total_income: row.total_income,
 			total_expense: row.total_expense,
 			usage_count: row.usage_count,

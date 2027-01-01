@@ -28,5 +28,6 @@ npm run dev
 - **Income and Expenses**: fast entry form (T/L amount shortcuts, remembered date and default project, entities filtered by project, cash vs account rules with automatic account balance adjustment, expense sub-types), paginated ledger with search, filters, column toggles, edit dialog and CSV export.
 - **Finance**: independent capital entries with interest rate and payout cycle.
 - **Reports**: income, expense or combined reports for any period (presets include financial years), multi-entity and multi-project filters, per-entity running totals, source breakdowns, CSV export and A4 print with the company letterhead.
-- **Masters**: bank accounts, projects, entities (auto entity codes), master balances (opening balances, renameable codes) and custom source/type lists.
+- **Partner balances** (under Reports): net money each partner has put in = income from the partner − income received in the partner's master balance + expenses paid from it − expenses paid to the partner. A partner is a master balance mapped to an entity in Masters. With partner shares (equal if none are set), it also shows who is ahead or behind and what settles it. It can be limited to projects, or include outstanding Finance interest on loans recorded under the partner's entity.
+- **Masters**: bank accounts, projects, entities (auto entity codes), master balances (opening balances, renameable codes, partner entity mapping) and custom source/type lists.
 - Light and dark themes; responsive down to phone width.

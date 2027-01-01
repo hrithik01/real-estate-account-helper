@@ -83,7 +83,7 @@
 		account: () => ({ bank_name: '', account_number: '', account_holder: '', account_balance: '', comments: '', allow_balance_edit: false }),
 		project: () => ({ property_name: '', property_location: '', property_type: options.property_types[0] || 'land', current_registered_owner_entity_id: '', official_record: '', comments: '' }),
 		entity: () => ({ name: '', entity_type: options.entity_types[0] || 'customer', comments: '', project_ids: [] }),
-		head: () => ({ name: '', code: '', opening_balance: '' })
+		head: () => ({ name: '', code: '', opening_balance: '', entity_id: '', share: '' })
 	};
 	const NOUN = { account: 'account', project: 'project', entity: 'entity', head: 'master balance' };
 	const ENDPOINT = { account: '/api/accounts', project: '/api/projects', entity: '/api/entities', head: '/api/heads' };
@@ -95,6 +95,7 @@
 		for (const key of Object.keys(values)) if (row[key] != null) values[key] = row[key];
 		if (type === 'entity') values.project_ids = row.all_projects ? [] : (row.project_ids || []).map(String);
 		if (type === 'project') values.current_registered_owner_entity_id = row.current_registered_owner_entity_id ? String(row.current_registered_owner_entity_id) : '';
+		if (type === 'head') values.entity_id = row.entity_id ? String(row.entity_id) : '';
 		editor = { type, id: row.id, values, row };
 	};
 
@@ -320,18 +321,19 @@
 		<div class="card-header">
 			<div>
 				<h2>Master balances</h2>
-				<p>Every entry is attached to one master balance. Balance = opening + income − expense.</p>
+				<p>Every entry is attached to one master balance. Balance = opening + income − expense. Mapped ones show in <a href="/reports/partners">Partner balances</a>.</p>
 			</div>
 			<button class="btn btn-primary" type="button" on:click={() => openCreate('head')}><Icon name="plus" size={15} /> Add master balance</button>
 		</div>
 		<div class="table-wrap">
 			<table class="table">
-				<thead><tr><th>Name</th><th>Code</th><th class="num">Opening</th><th class="num">Income</th><th class="num">Expense</th><th class="num">Balance</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
+				<thead><tr><th>Name</th><th>Code</th><th>Mapped entity</th><th class="num">Opening</th><th class="num">Income</th><th class="num">Expense</th><th class="num">Balance</th><th class="actions"><span class="sr-only">Actions</span></th></tr></thead>
 				<tbody>
 					{#each heads as head (head.id)}
 						<tr>
 							<td class="primary">{head.name}<span class="cell-sub">{plural(head.usage_count, 'entry', 'entries')}</span></td>
 							<td><span class="badge mono">{head.code}</span></td>
+							<td>{#if head.entity_name}{head.entity_name}{#if head.share}<span class="cell-sub">{head.share}% share</span>{/if}{:else}<span class="muted">—</span>{/if}</td>
 							<td class="num">{formatINR(head.opening_balance)}</td>
 							<td class="num pos">{formatINR(head.total_income)}</td>
 							<td class="num">{formatINR(head.total_expense)}</td>
@@ -437,6 +439,21 @@
 					{#if editor.id && editor.row?.usage_count > 0}<span class="hint">Changing the code updates all {editor.row.usage_count} linked entries.</span>{/if}
 				</label>
 				<label class="field"><span class="label">Opening balance</span><input class="input" type="number" step="any" bind:value={editor.values.opening_balance} placeholder="0" /></label>
+				<label class="field">
+					<span class="label">Mapped entity</span>
+					<select class="select" bind:value={editor.values.entity_id}>
+						<option value="">Not mapped</option>
+						{#each entities as entity (entity.id)}<option value={String(entity.id)}>{entity.name} ({entity.entity_code})</option>{/each}
+					</select>
+					<span class="hint">For a partner’s balance, choose that partner. Leave the firm’s own balance unmapped.</span>
+				</label>
+				{#if editor.values.entity_id}
+					<label class="field">
+						<span class="label">Share (%)</span>
+						<input class="input" type="number" min="0.01" max="100" step="any" bind:value={editor.values.share} placeholder="e.g. 50" />
+						<span class="hint">Used to settle partners in Partner balances. If no partner has a share, they are split equally.</span>
+					</label>
+				{/if}
 			{/if}
 		</form>
 	{/if}

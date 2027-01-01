@@ -14,13 +14,15 @@ const findHead = (params, companyId) => {
 export const PUT = async ({ params, request, locals }) => {
 	const companyId = requireCompanyId(locals);
 	const head = findHead(params, companyId);
-	const { name, code, opening_balance } = readHead(await readJson(request), companyId, head.id);
+	const { name, code, opening_balance, entity_id, share } = readHead(await readJson(request), companyId, head);
 
 	db.transaction(() => {
-		db.prepare('UPDATE ledger_heads SET code = ?, name = ?, opening_balance = ? WHERE id = ? AND company_id = ?').run(
+		db.prepare('UPDATE ledger_heads SET code = ?, name = ?, opening_balance = ?, entity_id = ?, share = ? WHERE id = ? AND company_id = ?').run(
 			code,
 			name,
 			opening_balance,
+			entity_id,
+			share,
 			head.id,
 			companyId
 		);

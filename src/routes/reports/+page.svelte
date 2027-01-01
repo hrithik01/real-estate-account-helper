@@ -9,6 +9,7 @@
 	import { toast } from '$lib/toast.js';
 	import Icon from '$lib/components/Icon.svelte';
 	import MultiSelect from '$lib/components/MultiSelect.svelte';
+	import ReportTabs from '$lib/components/ReportTabs.svelte';
 
 	export let data;
 
@@ -519,6 +520,8 @@
 		<button class="btn" type="button" on:click={() => window.print()} disabled={!report}><Icon name="printer" size={15} /> Print</button>
 	</div>
 </header>
+
+<ReportTabs />
 
 <section class="card no-print">
 	<form class="card-body report-form" on:submit|preventDefault={runReport}>

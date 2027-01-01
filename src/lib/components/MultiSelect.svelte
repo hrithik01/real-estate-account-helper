@@ -1,6 +1,6 @@
 <script>
 	// @ts-nocheck
-	import { createEventDispatcher } from 'svelte';
+	import { createEventDispatcher, tick } from 'svelte';
 	import Icon from './Icon.svelte';
 
 	/** options: [{ value, label, hint? }]; value: array of selected values (strings). */
@@ -11,6 +11,8 @@
 	export let id = undefined;
 	/** When set (e.g. "types"), long selections read "All types" / "9 of 11 types". */
 	export let noun = '';
+	/** List checked options above the rest, so they are easy to find and uncheck. */
+	export let selectedFirst = false;
 
 	const dispatch = createEventDispatcher();
 	let open = false;
@@ -24,6 +26,11 @@
 	$: filtered = query
 		? options.filter((option) => `${option.label} ${option.hint || ''}`.toLowerCase().includes(query.toLowerCase()))
 		: options;
+	$: selectedKeys = new Set(selected);
+	$: checkedCount = selectedFirst ? filtered.filter((option) => selectedKeys.has(String(option.value))).length : 0;
+	$: listed = checkedCount
+		? [...filtered].sort((a, b) => selectedKeys.has(String(b.value)) - selectedKeys.has(String(a.value)))
+		: filtered;
 	$: summary =
 		selectedOptions.length === 0
 			? placeholder
@@ -35,10 +42,14 @@
 						? `${selectedOptions.length} of ${options.length} ${noun}`
 						: `${selectedOptions[0].label} +${selectedOptions.length - 1} more`;
 
-	const toggle = (optionValue) => {
+	const toggle = async (optionValue, input) => {
 		const key = String(optionValue);
 		value = selected.includes(key) ? selected.filter((item) => item !== key) : [...selected, key];
 		dispatch('change', value);
+		if (!selectedFirst) return;
+		// Moving the row to its new place drops keyboard focus; put it back without scrolling the list.
+		await tick();
+		if (open) input.focus({ preventScroll: true });
 	};
 
 	// Select all acts on the options currently listed, so it respects the search box.
@@ -101,9 +112,9 @@
 						<span class="label">{query ? 'Select all matching' : 'Select all'}</span>
 					</label>
 				{/if}
-				{#each filtered as option (option.value)}
-					<label class="option">
-						<input type="checkbox" checked={selected.includes(String(option.value))} on:change={() => toggle(option.value)} />
+				{#each listed as option, index (option.value)}
+					<label class="option" class:last-checked={index === checkedCount - 1 && checkedCount < listed.length}>
+						<input type="checkbox" checked={selected.includes(String(option.value))} on:change={(event) => toggle(option.value, event.currentTarget)} />
 						<span class="label">{option.label}</span>
 						{#if option.hint}<span class="hint">{option.hint}</span>{/if}
 					</label>
@@ -187,6 +198,11 @@
 	}
 	.option.all {
 		font-weight: 600;
+		border-bottom: 1px solid var(--border);
+		border-radius: 8px 8px 0 0;
+		margin-bottom: 4px;
+	}
+	.option.last-checked {
 		border-bottom: 1px solid var(--border);
 		border-radius: 8px 8px 0 0;
 		margin-bottom: 4px;

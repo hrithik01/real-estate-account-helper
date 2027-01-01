@@ -483,7 +483,7 @@
 			</label>
 			<div class="field">
 				<label class="field-label" for="{kind}-filter-entities">Entities</label>
-				<MultiSelect id="{kind}-filter-entities" options={entityOptions} bind:value={filters.entityIds} placeholder="All entities" />
+				<MultiSelect id="{kind}-filter-entities" options={entityOptions} bind:value={filters.entityIds} selectedFirst placeholder="All entities" />
 			</div>
 			<label class="field">
 				<span class="label">Project</span>

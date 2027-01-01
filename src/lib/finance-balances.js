@@ -16,6 +16,12 @@ function applyPayout(loans, amount) {
 	return amount;
 }
 
+const interestOf = (loans) => loans.reduce((sum, loan) => sum + loan.accrued + loan.due, 0);
+
+/**
+ * Month by month position, newest first, in paise. `postings` on each month lists the interest movements behind
+ * it: { date, entity_id, type: 'accrued' | 'paid', amount }. Accrued less paid is the outstanding interest.
+ */
 export function monthlyBalances(entries, asOf) {
 	const activity = new Map();
 	let firstMonth = monthIndex(asOf);
@@ -46,23 +52,26 @@ export function monthlyBalances(entries, asOf) {
 		let outstandingInterest = 0;
 		let due = 0;
 		let credit = 0;
+		const postings = [];
+		const dateOf = (day) => `${month}-${String(day).padStart(2, '0')}`;
 
 		const events = [];
 		// Existing loans accrue first on a shared date, before any payments posted that day.
-		for (const party of parties.values()) {
+		for (const [partyId, party] of parties) {
 			for (const loan of party.loans) {
 				const day = Math.min(loan.day, daysInMonth);
-				if (day <= throughDay) events.push({ day, loan });
+				if (day <= throughDay) events.push({ day, loan, partyId });
 			}
 		}
 		for (const entry of activity.get(index) || []) events.push({ day: Number(entry.date.slice(8, 10)), entry });
 		events.sort((a, b) => a.day - b.day);
 
-		for (const { loan, entry } of events) {
+		for (const { day, loan, entry, partyId: borrowedFrom } of events) {
 			if (loan) {
 				const earned = Math.round((loan.principal + loan.due) * loan.rate);
 				interest += earned;
 				loan.accrued += earned;
+				if (earned) postings.push({ date: dateOf(day), entity_id: borrowedFrom, type: 'accrued', amount: earned });
 				if ((index - loan.start) % loan.cycle === 0) {
 					loan.due += loan.accrued;
 					loan.accrued = 0;
@@ -76,7 +85,10 @@ export function monthlyBalances(entries, asOf) {
 			const party = parties.get(partyId);
 			const amount = toPaise(entry.amount);
 			if (entry.entry_type === 'payout') {
+				const owedBefore = interestOf(party.loans);
 				party.credit += applyPayout(party.loans, amount);
+				const paid = owedBefore - interestOf(party.loans);
+				if (paid) postings.push({ date: entry.date, entity_id: partyId, type: 'paid', amount: paid });
 				payouts += amount;
 			} else {
 				party.loans.push({
@@ -98,7 +110,7 @@ export function monthlyBalances(entries, asOf) {
 			credit += party.credit;
 		}
 		const owed = principal + outstandingInterest;
-		months.push({ month, opening, taken, payouts, interest, principal, outstandingInterest, due, credit, owed });
+		months.push({ month, opening, taken, payouts, interest, principal, outstandingInterest, due, credit, owed, postings });
 		opening = owed;
 	}
 	return months.reverse();

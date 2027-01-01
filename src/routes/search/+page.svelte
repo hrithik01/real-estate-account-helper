@@ -2,8 +2,10 @@
 	import { page } from '$app/stores';
 	import MultiSelect from '$lib/components/MultiSelect.svelte';
 	import { goto } from '$app/navigation';
+	import EntrySelectionToolbar from '$lib/components/EntrySelectionToolbar.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import Pagination from '$lib/components/Pagination.svelte';
+	import { createEntrySelection } from '$lib/entry-selection.js';
 	import { formatDate, formatINR, labelize, plural } from '$lib/format.js';
 	import { SEARCH_QUERY_LIMIT, SEARCH_SOURCES } from '$lib/master-search.js';
 
@@ -12,7 +14,14 @@
 
 	const sourcesByValue = Object.fromEntries(SEARCH_SOURCES.map((source) => [source.value, source]));
 
+	/** @typedef {import('./$types').PageData['search']['rows'][number]} ResultRow */
+	// Income, expense and sheet entries each have their own ids, so the source is part of the key.
+	const rowKey = (/** @type {ResultRow} */ row) => `${row.source}-${row.id}`;
+	const selection = createEntrySelection((/** @type {ResultRow} */ row) => row.amount, rowKey);
+
 	$: ({ filters, dateError, rows, pagination } = data.search);
+	$: selection.setRows(rows);
+	$: allRowsChecked = $selection.ids.size > 0 && $selection.ids.size === rows.length;
 	$: showTotal = filters.showTotal;
 	$: combined = filters.combined;
 	$: masters = filters.masters;
@@ -151,11 +160,19 @@
 		</div>
 	</div>
 	{#if rows.length}
+		<EntrySelectionToolbar {selection} rowCount={rows.length} totalLabel="Selected net" />
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex (Allow keyboard scrolling when the table is wider than the viewport) -->
 		<div class="table-wrap results-scroll" role="region" aria-label="Results table" tabindex="0">
 			<table class="table results-table">
 				<thead>
 					<tr>
+						{#if $selection.active}
+							<th scope="col" class="entry-selection-cell no-print">
+								<input type="checkbox" aria-label="Select all visible entries" checked={allRowsChecked}
+									indeterminate={$selection.ids.size > 0 && !allRowsChecked}
+									on:change={(event) => selection.selectAll(event.currentTarget.checked)} />
+							</th>
+						{/if}
 						<th scope="col" class="date-column" aria-sort={filters.order === 'oldest' ? 'ascending' : 'descending'}>Date</th>
 						<th scope="col" class="entry-column">Entry</th>
 						<th scope="col" class="num amount-column">Amount</th>
@@ -164,9 +181,16 @@
 					</tr>
 				</thead>
 				<tbody>
-					{#each rows as row (`${row.source}-${row.id}`)}
+					{#each rows as row (rowKey(row))}
 						{@const source = sourcesByValue[row.source]}
-						<tr>
+						{@const checked = $selection.ids.has(rowKey(row))}
+						<tr class:entry-unselected={$selection.ids.size > 0 && !checked}>
+							{#if $selection.active}
+								<td class="entry-selection-cell no-print">
+									<input type="checkbox" aria-label="Select {source.label} entry {row.id}" {checked}
+										on:change={(event) => selection.setChecked(rowKey(row), event.currentTarget.checked)} />
+								</td>
+							{/if}
 							<td class="date-column">{formatDate(row.date)}</td>
 							<td class="entry-column">
 								<strong class="entry-name">{row.title}</strong>
@@ -368,6 +392,9 @@
 	}
 	.results-table tbody tr:last-child td:last-child {
 		border-bottom-right-radius: var(--radius-lg);
+	}
+	.results-table .entry-selection-cell {
+		width: 40px;
 	}
 	.date-column {
 		width: 116px;

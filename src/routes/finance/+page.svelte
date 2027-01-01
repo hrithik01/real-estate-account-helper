@@ -7,13 +7,13 @@
 	import { formatDate, formatINR, todayIso, plural } from '$lib/format.js';
 	import { downloadTablePdf, pdfMoneyColor } from '$lib/pdf.js';
 	import { confirmDialog } from '$lib/confirm.js';
+	import { monthlyBalances } from '$lib/finance-balances.js';
 	import { createEntrySelection } from '$lib/entry-selection.js';
 	import { toast } from '$lib/toast.js';
 	import EntrySelectionToolbar from '$lib/components/EntrySelectionToolbar.svelte';
 	import Icon from '$lib/components/Icon.svelte';
 	import Modal from '$lib/components/Modal.svelte';
 	import FinanceFields from './FinanceFields.svelte';
-	import { monthlyBalances } from './balances.js';
 
 	export let data;
 
